@@ -463,16 +463,6 @@
 </section>
 
 
-<!-- ===================== MODE ===================== -->
-<section>
-  <h2>Mode</h2>
-  <div class="seg">
-    <button id="modeM" class="sel">Manual</button>
-    <button id="modeA">Automatic</button>
-  </div>
-</section>
-
-
 <!-- ===================== DRIVE (joystick + speed limits) ===================== -->
 <section id="drive">
   <h2>Drive</h2>
@@ -640,7 +630,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21 (2026-12-01)";
+  const APP_VERSION = "v21b (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -865,11 +855,11 @@
   // =====================================================================
   function setModeUI(m) {
     mode = m;
-    $("modeM").classList.toggle("sel", m === "M"); $("modeA").classList.toggle("sel", m === "A");
     $("drive").style.opacity = m === "M" ? 1 : 0.4;   // joystick greyed out in automatic
   }
-  $("modeM").onclick = () => { setModeUI("M"); send("M"); };
-  $("modeA").onclick = () => { setModeUI("A"); $("route").scrollIntoView({ behavior: "smooth" }); };   // "A" is sent by "Start route"
+  // v21: the Manual / Automatic buttons were removed (the Drive and Route sections already say it).
+  // The app switches by itself: "Start route" sends A; when the route ends or STOP is pressed it is manual
+  // again (the car also goes back to M by itself when the route ends or stops).
 
 
 
@@ -991,7 +981,6 @@
       tb.appendChild(tr);
     });
     if (!wps.length) tb.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">No points yet</td></tr>`;
-    if (!timerOn) showEstimate();
     tb.querySelectorAll("button").forEach(b => b.onclick = () => { wps.splice(+b.dataset.i, 1); saveRoute(); renderRoute(); drawPath(); });
   }
 
@@ -1019,7 +1008,7 @@
   };
 
   $("wclear").onclick = () => { if (navRunning) return; wps = []; saveRoute(); renderRoute(); drawPath(); };
-  $("navV").oninput = () => { $("navVLbl").textContent = $("navV").value + " mm/s"; if (!timerOn) showEstimate(); };
+  $("navV").oninput = () => { $("navVLbl").textContent = $("navV").value + " mm/s"; };
   // v21: while the route runs, a new speed is sent when you let go of the slider (one command, not one per pixel)
   $("navV").onchange = () => { if (navRunning && chr) send("WV" + $("navV").value); };
 
@@ -1042,58 +1031,13 @@
     cmds.forEach(c => { send(c); writing = writing.then(() => new Promise(r => setTimeout(r, 80))); });
 
     navRunning = true; setNav("Starting…", "run"); drawPath();
-    $("navTimer").textContent = "0.0 s"; $("navTimer").className = ""; showEstimate();
+    $("navTimer").textContent = "0.0 s"; $("navTimer").className = ""; $("navTimerNote").textContent = "";
   };
-
-  // ---------- estimated route time ----------
-  // Same model as the firmware (constants copied from main.c, keep them equal).
-  // Checked with the 1 m square test (Nov 7): model 8.05 s per side + corner,
-  // measured 8.01-8.02 s (0.4 %).
-  const EST = { A: 800, LAG: 0.055, W_MAX: 90, W_MIN: 25, ALPHA: 150, TOL: 1.5, COAST: 0.03,
-                TRACK: 251.4, TURN_SETTLE: 0.5, DRIVE_SETTLE: 0.8, ARRIVE: 15 };
-  const wrap180 = a => { while (a > 180) a -= 360; while (a < -180) a += 360; return a; };
-
-  // turn in place: wheels accelerate with the ramp, top speed 90 deg/s, brake with w = sqrt(2*150*e)
-  function estTurn(deg) {
-    const aa = 2 * EST.A / EST.TRACK * 180 / Math.PI;   // deg/s^2 that the wheel ramp allows
-    let e = Math.abs(deg), w = 0, t = 0;
-    const dt = 0.001;
-    while (e - EST.COAST * w >= 0.5 * EST.TOL && t < 20) {
-      const wc = Math.min(EST.W_MAX, Math.max(EST.W_MIN, Math.sqrt(2 * EST.ALPHA * e)));
-      w = w < wc ? Math.min(w + aa * dt, wc) : Math.max(wc, w - aa * dt);
-      e -= w * dt; t += dt;
-    }
-    return t + EST.TURN_SETTLE;
-  }
-
-  // straight: drives until the stop distance v^2/(2a) + v*lag, then 0.8 s to stop and measure
-  function estDrive(d, v) {
-    const dStop = v * v / (2 * EST.A) + v * EST.LAG;
-    return (d > dStop ? (d - dStop) / v + v / (2 * EST.A) : 0) + EST.DRIVE_SETTLE;
-  }
-
-  // whole route: X -> points -> X -> final turn to the start heading
-  function estimateRoute() {
-    const v = +$("navV").value;
-    let x = 0, y = 0, h = 0, t = 0;
-    for (const p of wps.concat([{ x: 0, y: 0, s: 0 }])) {
-      const dx = p.x - x, dy = p.y - y, d = Math.hypot(dx, dy);
-      if (d >= EST.ARRIVE) {
-        const turn = wrap180(Math.atan2(dy, dx) * 180 / Math.PI - h);
-        t += estTurn(turn) + estDrive(d, v); h += turn;
-      } else t += EST.DRIVE_SETTLE;
-      t += p.s || 0; x = p.x; y = p.y;
-    }
-    return t + estTurn(wrap180(-h));
-  }
-  function showEstimate() {
-    $("navTimerNote").textContent = wps.length ? `estimated ${estimateRoute().toFixed(1)} s` : "";
-  }
 
   // ---------- route stopwatch ----------
   function timerStart() {
     timerT0 = Date.now(); timerOn = true;
-    $("navTimer").className = "run"; showEstimate();
+    $("navTimer").className = "run";
   }
   function timerStop(note) {                       // freezes the live time (stopped / error)
     if (!timerOn) return;
@@ -1106,12 +1050,9 @@
     if (t) {
       $("navTimer").textContent = (+t[1]).toFixed(2) + " s";
       $("navTimer").className = "done";
-      showEstimate();
-      const est = estimateRoute(), dif = (+t[1] - est) / est * 100;
-      log(`Route time: ${t[1]} s` + (mov ? ` (moving ${mov[1]} s)` : "") +
-          `, estimated ${est.toFixed(1)} s (${dif >= 0 ? "+" : ""}${dif.toFixed(1)} %)`, "okc");
+      log(`Route time: ${t[1]} s` + (mov ? ` (moving ${mov[1]} s)` : ""), "okc");
     } else {                                       // old firmware without t=: keep the phone time
-      $("navTimer").className = "done"; showEstimate();
+      $("navTimer").className = "done";
     }
   }
   // live display, 10 times per second
