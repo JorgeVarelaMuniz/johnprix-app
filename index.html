@@ -383,6 +383,19 @@
   td button { padding: 4px 10px; min-height: 32px; font-size: 13px; border-radius: 8px; }   /* the ✕ delete button */
 
   /* Route status box: blue = running, yellow = waiting at a point, green = finished */
+  /* v21f: car status at the top (what the car is doing right now) */
+  #stMain {
+    font-size: 19px; font-weight: 800; padding: 10px 12px; border-radius: 12px;
+    background: var(--panel-2); border: 1px solid var(--line); border-left: 6px solid var(--line);
+  }
+  #stMain.run   { border-left-color: var(--ok);     color: var(--ok); }
+  #stMain.lidar { border-left-color: var(--accent); color: var(--accent); }
+  #stMain.wait  { border-left-color: var(--warn);   color: var(--warn); }
+  #stMain.err   { border-left-color: var(--stop);   color: #ff8a8a; }
+  #stMain.done  { border-left-color: var(--ok); }
+  #stSub   { font-size: 14px; margin-top: 6px; color: var(--text); font-variant-numeric: tabular-nums; }
+  #stEvent { font-size: 13px; margin-top: 4px; color: var(--muted); }
+
   #navStatus {
     font-size: 17px;
     font-weight: 700;
@@ -463,6 +476,15 @@
 </section>
 
 
+<!-- ===================== CAR STATUS (v21f): what the car is doing now ===================== -->
+<section>
+  <h2>Car status</h2>
+  <div id="stMain">Not connected</div>
+  <div id="stSub"></div>
+  <div id="stEvent"></div>
+</section>
+
+
 <!-- ===================== DRIVE (joystick + speed limits) ===================== -->
 <section id="drive">
   <h2>Drive</h2>
@@ -497,8 +519,8 @@
     <div class="card"><span>Heading</span><b id="tYaw">–</b><span>deg</span></div>   <!-- gyro angle, + = left  -->
     <div class="card"><span>x</span><b id="tX">–</b><span>cm</span></div>             <!-- forward from origin   -->
     <div class="card"><span>y</span><b id="tY">–</b><span>cm</span></div>             <!-- left from origin      -->
-    <div class="card"><span>Tilt X</span><b id="tTx">–</b><span>deg</span></div>     <!-- slope (accelerometer)  -->
-    <div class="card"><span>Tilt Y</span><b id="tTy">–</b><span>deg</span></div>
+    <div class="card"><span>Speed</span><b id="tV">–</b><span>mm/s</span></div>       <!-- v21f: mean of both wheels -->
+    <div class="card"><span>Turn rate</span><b id="tW">–</b><span>°/s</span></div>   <!-- v21f: from the wheel speeds, + = left -->
     <div class="card"><span>Link</span><b id="tAge">–</b><span>s</span></div>         <!-- seconds since last data -->
   </div>
 
@@ -637,7 +659,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21e (2026-12-01)";
+  const APP_VERSION = "v21f (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -711,7 +733,7 @@
       setStatus("Connected", "on");
       $("connect").textContent = "Disconnect";
       log("Connected to " + (device.name || "car"), "okc");
-      lastRx = 0; gapSince = 0;
+      lastRx = 0; gapSince = 0; stLast = 0;
       keepAwake();
 
       // start in manual mode with telemetry and heading hold on
@@ -819,7 +841,10 @@
                   tx: p.length > 10 ? +p[10] / 10 : NaN, ty: p.length > 11 ? +p[11] / 10 : NaN, hc: p.length > 12 ? +p[12] : NaN };
 
       // update the cards
-      if (!isNaN(r.tx)) { $("tTx").textContent = r.tx.toFixed(1); $("tTy").textContent = r.ty.toFixed(1); }
+      // v21f: speed and turn rate from the two wheels (tilt is still saved in the CSV)
+      const vMean = (r.vl + r.vr) / 2, wRate = (r.vr - r.vl) / TRACK_MM * 180 / Math.PI;
+      $("tV").textContent = vMean.toFixed(0); $("tW").textContent = wRate.toFixed(0);
+      showStatus(r.mode, p.length > 14 ? +p[13] : -1, vMean, wRate, r);
       lastPose = { x: r.x, y: r.y };
       if (p.length > 14) navTel(r.mode, +p[13], +p[14]);
       $("tYaw").textContent = r.yaw.toFixed(1); $("tX").textContent = (r.x / 10).toFixed(1); $("tY").textContent = (r.y / 10).toFixed(1);
@@ -842,6 +867,7 @@
     const cls = line.startsWith("ALTO") || line.startsWith("ERR") ? "err" : (line.startsWith("OK") ? "okc" : "rx");
     log("< " + line, cls);
     navMsg(line);
+    statusMsg(line);
   }
 
   // "Link" card: seconds since the last line (if it grows, the link is lost)
@@ -1097,6 +1123,63 @@
 
   renderRoute();
 
+
+
+  // =====================================================================
+  // CAR STATUS (v21f): one line that says what the car is doing, from the telemetry
+  // (mode, nav_state) and from the car's messages (LiDAR corrections, obstacles, final error)
+  // nav_state numbers = enum in main.c (NAV_IDLE = 0 ... NAV_FCRP_SET = 18)
+  // =====================================================================
+  const TRACK_MM = 222.6;                          // effective track width (main.c TRACK_WIDTH_MM)
+  const NAV_TEXT = {
+    0: ["Ready", ""], 1: ["Turning toward the next point", "run"], 2: ["Turning (settling)", "run"],
+    3: ["Driving", "run"], 4: ["Arriving (braking)", "run"], 5: ["Waiting at the point", "wait"],
+    6: ["Final turn (facing like at the start)", "run"], 7: ["Final turn (settling)", "run"], 8: ["Route finished", "done"],
+    9: ["Obstacle ahead: stopped", "err"], 10: ["Calibrating: keep the car still (gyro + LiDAR photo of the X)", "wait"],
+    11: ["LiDAR: correcting the position before the X", "lidar"], 12: ["LiDAR: measuring", "lidar"],
+    13: ["Reversing onto the X", "run"], 14: ["Reversing (stopping)", "run"], 15: ["LiDAR: checking after the turn", "lidar"],
+    16: ["LiDAR: final adjustment at the X", "lidar"], 17: ["Fine approach to the X", "run"], 18: ["Fine approach (stopping)", "run"],
+  };
+  let stLast = 0;
+  function showStatus(mode, st, v, w, r) {
+    stLast = Date.now();
+    let txt, cls;
+    if (mode === "A" && NAV_TEXT[st]) { [txt, cls] = NAV_TEXT[st]; txt = "AUTO · " + txt; }
+    else if (mode === "A") { txt = "AUTO"; cls = "run"; }
+    else if (Math.abs(v) < 3 && Math.abs(w) < 2) { txt = "MANUAL · stopped"; cls = ""; }
+    else { txt = "MANUAL · driving"; cls = "run"; }
+    $("stMain").textContent = txt; $("stMain").className = cls;
+    const where = navRunning && navText ? navText + " · " : "";
+    $("stSub").textContent = `${where}speed ${v.toFixed(0)} mm/s · turn ${w.toFixed(0)} °/s · heading ${r.yaw.toFixed(1)}° · ` +
+                             `x ${(r.x / 10).toFixed(1)} cm, y ${(r.y / 10).toFixed(1)} cm`;
+  }
+  function stEvent(text, cls) {                    // last important event, in plain English, also to the Log
+    $("stEvent").textContent = new Date().toLocaleTimeString() + " · " + text;
+    log(text, cls || "okc");
+  }
+  // link lost / not connected
+  setInterval(() => {
+    if (!chr) { $("stMain").textContent = "Not connected"; $("stMain").className = ""; $("stSub").textContent = ""; return; }
+    if (stLast && Date.now() - stLast > 2000) { $("stMain").textContent = "No data from the car (link paused or out of range)"; $("stMain").className = "err"; }
+    else if (!stLast) { $("stMain").textContent = "Connected · waiting for data"; $("stMain").className = "wait"; }
+  }, 500);
+  // car messages (Spanish) -> short English events
+  function statusMsg(line) {
+    let m;
+    if ((m = line.match(/^LFIX \d+ corregido: dx (-?\d+) dy (-?\d+) mm/))) stEvent(`LiDAR corrected the position: ${m[1]} mm forward/back, ${m[2]} mm to the side`);
+    else if ((m = line.match(/^LFIX \d+ rechazado \(([^)]*)\)/))) stEvent(`LiDAR correction not used (${m[1]})`, "rx");
+    else if ((m = line.match(/^AJUSTE.*a (\d+) mm de la X/))) stEvent(`Final adjustment: ${m[1]} mm from the X (LiDAR)`);
+    else if ((m = line.match(/^AVANCE FINO llego.*falta (-?\d+) mm/))) stEvent(`Fine approach done: ${m[1]} mm left to the X`);
+    else if ((m = line.match(/^LM 7: dx (-?\d+) dy (-?\d+) mm.*?(\d)\/3/))) {
+      stEvent(`Final error at the X (LiDAR): ${m[1]} mm forward/back, ${m[2]} mm to the side (${m[3]}/3 directions measured)`);
+      if (!navRunning) $("navTimerNote").textContent = `final error (LiDAR): ${m[1]} mm, ${m[2]} mm`;
+    }
+    else if ((m = line.match(/^OBST alto a (\d+) mm/))) stEvent(`Obstacle at ${m[1]} mm: the car stopped`, "err");
+    else if (line.startsWith("OBST libre")) stEvent("Obstacle gone: the car continues");
+    else if (line.startsWith("FOTO X:")) stEvent("LiDAR photo of the X taken (reference for the return)");
+    else if (line.startsWith("AVISO: SIN foto")) stEvent("WARNING: no LiDAR photo of the X (no LiDAR correction at the end)", "err");
+    else if (line.startsWith("ALTO")) stEvent("STOP: " + line.slice(5), "err");
+  }
 
 
   // =====================================================================
