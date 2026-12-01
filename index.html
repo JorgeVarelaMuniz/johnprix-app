@@ -25,6 +25,9 @@
     WA x,y,s     add point (mm, mm, stop seconds)
     WL           list route
     LL           repeat the car's last messages (sent by the app after a gap)
+    R n          control loop plot (v21): R0 off, R1 left wheel, R2 right wheel, R3 heading
+                 (the car answers "R,t_ms,r,y,u" 20 times per second)
+    WV v         can also be sent while the route runs (v21): the car changes its speed live
 
   Coordinates: x = forward, y = left (same as the car's odometry).
   The whole app is this single file (no internet libraries), so once it
@@ -338,6 +341,13 @@
   .card b    { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }   /* the number */
   .card span { font-size: 11px; color: var(--muted); }                                      /* the unit   */
 
+  canvas.plot {                                /* v21: r, y, u plots (same look as the map) */
+    height: 170px;
+  }
+  canvas.plot.u { height: 120px; margin-top: 6px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
+
   canvas {                                     /* path map */
     width: 100%;
     height: 240px;
@@ -556,10 +566,48 @@
     <span class="grow">Route speed</span><b id="navVLbl">200 mm/s</b>
   </div>
   <input id="navV" type="range" min="100" max="300" step="10" value="200">
+  <p class="note" style="margin-top:4px">You can move it while the route runs: the car changes its speed when you let go (v21).</p>
 
   <div class="row" style="margin-top:10px">
     <button id="wclear" class="small">Clear points</button>
     <button id="navStart" class="ok grow">Start route from X</button>
+  </div>
+</section>
+
+
+<!-- ===================== CONTROL LOOP PLOT (v21): r, y, u ===================== -->
+<!-- r = reference (what the controller is asked), y = what the car really does (measured),
+     u = control signal (what the controller sends). Works in manual and in automatic. -->
+<section id="plotSec">
+  <h2>Control loop: r, y, u</h2>
+
+  <div class="row">
+    <select id="rgSel" class="inp grow">
+      <option value="0">Plot off</option>
+      <option value="1">Left wheel speed (PI)</option>
+      <option value="2">Right wheel speed (PI)</option>
+      <option value="3">Heading (gyro)</option>
+    </select>
+    <select id="rgWin" class="inp" style="width:auto">
+      <option value="5">5 s</option>
+      <option value="10" selected>10 s</option>
+      <option value="20">20 s</option>
+    </select>
+  </div>
+
+  <canvas id="rgTop" class="plot" style="margin-top:8px"></canvas>
+  <div class="legend">
+    <span><i style="background:var(--accent)"></i>r reference</span>
+    <span><i style="background:var(--ok)"></i>y measured</span>
+    <span><i style="background:var(--warn)"></i>u control signal</span>
+  </div>
+  <canvas id="rgBot" class="plot u"></canvas>
+  <div id="rgInfo" class="note" style="margin-top:6px">Choose a loop to see it live (20 points per second).</div>
+
+  <div class="row" style="margin-top:8px">
+    <button id="rgPause" class="small grow">Pause</button>
+    <button id="rgCsv" class="small grow">Save r,y,u CSV</button>
+    <button id="rgClear" class="small grow">Clear</button>
   </div>
 </section>
 
@@ -592,7 +640,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v20 (2026-11-27)";
+  const APP_VERSION = "v21 (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -671,6 +719,7 @@
 
       // start in manual mode with telemetry and heading hold on
       send("M"); send(telOn ? "T1" : "T0"); send(hdgOn ? "H1" : "H0");
+      if (rgMode) send("R" + rgMode);              // v21: the car turns the plot off when the link drops
     } catch (e) {
       setStatus("Disconnected");
       log("Connection failed: " + errText(e), "err");
@@ -762,6 +811,8 @@
       send("LL");
     }
     lastRx = Date.now();
+
+    if (line.startsWith("R,")) { rgLine(line.split(",")); return; }   // v21: r, y, u plot (not to the Log)
 
     if (line.startsWith("T,")) {
       const p = line.split(",");
@@ -969,6 +1020,8 @@
 
   $("wclear").onclick = () => { if (navRunning) return; wps = []; saveRoute(); renderRoute(); drawPath(); };
   $("navV").oninput = () => { $("navVLbl").textContent = $("navV").value + " mm/s"; if (!timerOn) showEstimate(); };
+  // v21: while the route runs, a new speed is sent when you let go of the slider (one command, not one per pixel)
+  $("navV").onchange = () => { if (navRunning && chr) send("WV" + $("navV").value); };
 
   // Route status box
   function setNav(text, cls) { navText = text; $("navStatus").textContent = text; $("navStatus").className = cls || ""; }
@@ -1099,6 +1152,126 @@
 
 
   // =====================================================================
+  // CONTROL LOOP PLOT (v21, Dec 1)
+  // Command R<n>: R0 off, R1 left wheel, R2 right wheel, R3 heading.
+  // The car sends "R,t_ms,r,y,u" every 50 ms while it is on:
+  //   wheels:  r, y in mm/s (r = reference after the ramp), u = applied PWM in tenths of %
+  //   heading: r, y in tenths of a degree, u = turn correction in tenths of deg/s
+  // Lost lines are counted from the car's clock (one line every 50 ms).
+  // =====================================================================
+  const RG = {
+    1: { name: "left wheel",  unit: "mm/s", uName: "PWM",             uUnit: "%",   k: 1,   ku: 0.1 },
+    2: { name: "right wheel", unit: "mm/s", uName: "PWM",             uUnit: "%",   k: 1,   ku: 0.1 },
+    3: { name: "heading",     unit: "deg",  uName: "turn correction", uUnit: "°/s", k: 0.1, ku: 0.1 },
+  };
+  let rgMode = 0, rgData = [], rgRows = [], rgPaused = false, rgLastT = 0, rgGot = 0, rgLost = 0, rgDrawSoon = false;
+
+  function rgReset() { rgData = []; rgLastT = 0; rgGot = 0; rgLost = 0; drawRg(); }
+
+  $("rgSel").onchange = () => {
+    rgMode = +$("rgSel").value;
+    send("R" + rgMode);
+    rgReset();
+    $("rgInfo").textContent = rgMode ? "Waiting for data from the car…" : "Plot off.";
+  };
+  $("rgWin").onchange = () => drawRg();
+  $("rgPause").onclick = () => { rgPaused = !rgPaused; $("rgPause").textContent = rgPaused ? "Resume" : "Pause"; drawRg(); };
+  $("rgClear").onclick = () => { rgRows = []; rgReset(); log("r, y, u data cleared", "okc"); };
+
+  function rgLine(p) {
+    if (p.length < 5 || !rgMode) return;
+    const t = +p[1], c = RG[rgMode];
+    if (rgLastT) {
+      const dt = t - rgLastT;
+      if (dt <= 0 || dt > 60000) { rgData = []; rgGot = 0; rgLost = 0; }     // the car restarted
+      else { const k = Math.round(dt / 50); if (k > 1) rgLost += k - 1; }
+    }
+    rgLastT = t; rgGot++;
+    const s = { t: t / 1000, r: +p[2] * c.k, y: +p[3] * c.k, u: +p[4] * c.ku };
+    rgData.push(s);
+    while (rgData.length && s.t - rgData[0].t > 25) rgData.shift();       // keep 25 s for the plot
+    rgRows.push([t, c.name, s.r, s.y, s.u].join(","));
+    if (rgRows.length > 72000) rgRows.splice(0, rgRows.length - 72000);   // 1 hour at 20 per second
+    if (!rgDrawSoon && !rgPaused) { rgDrawSoon = true; requestAnimationFrame(() => { rgDrawSoon = false; drawRg(); }); }
+  }
+
+  // draws one panel: series = [{key, color}], returns nothing
+  function rgPanel(id, series, unit, t1, win) {
+    const cv = $(id), dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr;
+    const g = cv.getContext("2d"); g.scale(dpr, dpr);
+    const css = getComputedStyle(document.documentElement);
+    g.clearRect(0, 0, w, h);
+    const pts = rgData.filter(s => s.t >= t1 - win);
+    const L = 44, R = 8, T = 8, B = 18;                                    // margins (px)
+    g.font = "10px sans-serif";
+    if (!pts.length) { g.fillStyle = css.getPropertyValue("--muted"); g.fillText("no data", L, h / 2); return; }
+
+    let lo = Infinity, hi = -Infinity;
+    for (const s of pts) for (const sr of series) { lo = Math.min(lo, s[sr.key]); hi = Math.max(hi, s[sr.key]); }
+    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    const X = t => L + (t - (t1 - win)) / win * (w - L - R);
+    const Y = v => T + (hi - v) / (hi - lo) * (h - T - B);
+
+    // grid: 4 horizontal lines with values, vertical line every second
+    g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 1; g.fillStyle = css.getPropertyValue("--muted");
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + (hi - lo) * i / 4, y = Y(v);
+      g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+      g.fillText(Math.abs(hi - lo) < 10 ? v.toFixed(1) : v.toFixed(0), 2, y + 3);
+    }
+    const step = win > 10 ? 5 : 1;
+    for (let k = Math.ceil(t1 - win); k <= t1; k++) {
+      if (k % step) continue;
+      const x = X(k); g.beginPath(); g.moveTo(x, T); g.lineTo(x, h - B); g.stroke();
+    }
+    g.fillText(unit, L + 2, T + 10);
+    g.fillText(`last ${win} s`, w - R - 44, h - 4);
+
+    for (const sr of series) {
+      g.strokeStyle = css.getPropertyValue(sr.color); g.lineWidth = sr.width || 2; g.setLineDash(sr.dash || []);
+      g.beginPath();
+      pts.forEach((s, i) => i ? g.lineTo(X(s.t), Y(s[sr.key])) : g.moveTo(X(s.t), Y(s[sr.key])));
+      g.stroke();
+    }
+    g.setLineDash([]);
+  }
+
+  function drawRg() {
+    if (rgPaused && rgData.length) { /* keep the frozen picture */ }
+    const win = +$("rgWin").value, c = RG[rgMode] || RG[1];
+    const t1 = rgData.length ? rgData[rgData.length - 1].t : 0;
+    rgPanel("rgTop", [{ key: "r", color: "--accent", dash: [6, 4] }, { key: "y", color: "--ok" }], "r, y  (" + c.unit + ")", t1, win);
+    rgPanel("rgBot", [{ key: "u", color: "--warn" }], "u  " + c.uName + " (" + c.uUnit + ")", t1, win);
+    if (rgMode && rgGot) {
+      const last = rgData[rgData.length - 1], lost = 100 * rgLost / (rgGot + rgLost);
+      const e = last.r - last.y;
+      $("rgInfo").textContent = `${c.name}: r ${last.r.toFixed(1)}, y ${last.y.toFixed(1)} ${c.unit} (error ${e.toFixed(1)}), u ${last.u.toFixed(1)} ${c.uUnit} · ${rgGot} points, lost ${lost.toFixed(1)} %`;
+    }
+  }
+
+  // Save the r, y, u data (same ways to share as the telemetry CSV)
+  $("rgCsv").onclick = async () => {
+    if (!rgRows.length) { log("No r, y, u data yet", "err"); return; }
+    const head = "t_ms,loop,r,y,u\n";   // wheels: r, y in mm/s, u in PWM %; heading: r, y in deg, u in deg/s
+    const text = head + rgRows.join("\n") + "\n";
+    const name = "johnprix_ryu_" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+    try {
+      const file = new File([text], name, { type: "text/csv" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); log("r, y, u CSV shared (" + rgRows.length + " rows)", "okc"); return; }
+      if (navigator.share) { await navigator.share({ title: name, text }); log("r, y, u CSV shared as text", "okc"); return; }
+    } catch (e) { if (e && e.name === "AbortError") return; log("Share not available: " + errText(e), "rx"); }
+    try { await navigator.clipboard.writeText(text); log("r, y, u CSV copied (" + rgRows.length + " rows)", "okc"); return; } catch (e) { /* show it */ }
+    const ta = $("csvText"); ta.value = text; ta.style.display = "block"; ta.focus(); ta.select();
+    log("Select all and copy the text in the Telemetry box", "rx");
+  };
+
+  window.addEventListener("resize", drawRg);
+
+
+  // =====================================================================
   // PATH MAP (canvas)
   // Up on the screen = forward (+x), left on the screen = +y.
   // The scale grows automatically so everything fits (minimum ±500 mm).
@@ -1163,7 +1336,7 @@
   }
 
   window.addEventListener("resize", drawPath);
-  drawPath();
+  drawPath(); drawRg();
   log("John Prix app " + APP_VERSION + ". Ready. Tap 'Connect to the car'.");
 
 
