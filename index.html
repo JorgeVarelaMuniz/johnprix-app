@@ -636,7 +636,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21c (2026-12-01)";
+  const APP_VERSION = "v21d (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1231,7 +1231,7 @@
     for (const p of trail.concat(wps)) span = Math.max(span, Math.abs(p.x) * 1.15, Math.abs(p.y) * 1.15);
     return span;
   }
-  const spanText = mm => mm >= 1000 ? `${+(mm / 1000).toFixed(1)} m` : `${Math.round(mm / 10)} cm`;
+  const spanText = mm => mm >= 1000 ? `${+(mm / 1000).toFixed(1)} m` : `${+(mm / 10).toFixed(1)} cm`;
   $("mapIn").onclick = () => {
     const cur = mapSpan || autoSpan(), smaller = MAP_LEVELS.filter(v => v < cur - 1);
     mapSpan = smaller.length ? smaller[smaller.length - 1] : MAP_LEVELS[0]; drawPath();
@@ -1255,16 +1255,32 @@
     const s = Math.min(w, h) / 2 / span;
     const X = p => w / 2 - p.y * s, Y = p => h / 2 - p.x * s;   // car (x, y) in mm -> screen pixels
 
-    // cross through the center
-    g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 1;
+    // v21d: real grid. Square size = a round number so there are at most 5 squares from the X to the
+    // nearest edge (2 cm at ±10 cm, 5 cm at ±25 cm, 10 cm at ±50 cm, 20 cm at ±1 m, ...)
+    const GRID_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];       // mm
+    const step = GRID_STEPS.find(v => span / v <= 5) || GRID_STEPS[GRID_STEPS.length - 1];
+    g.save(); g.globalAlpha = 0.45; g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 1; g.beginPath();
+    for (let k = 1; k * step * s <= w / 2; k++) {                          // vertical lines (y = ±k·step)
+      g.moveTo(w / 2 + k * step * s, 0); g.lineTo(w / 2 + k * step * s, h);
+      g.moveTo(w / 2 - k * step * s, 0); g.lineTo(w / 2 - k * step * s, h);
+    }
+    for (let k = 1; k * step * s <= h / 2; k++) {                          // horizontal lines (x = ±k·step)
+      g.moveTo(0, h / 2 + k * step * s); g.lineTo(w, h / 2 + k * step * s);
+      g.moveTo(0, h / 2 - k * step * s); g.lineTo(w, h / 2 - k * step * s);
+    }
+    g.stroke(); g.restore();
+
+    // cross through the center (the X axes), stronger than the grid
+    g.strokeStyle = css.getPropertyValue("--muted"); g.globalAlpha = 0.6; g.lineWidth = 1;
     g.beginPath(); g.moveTo(w / 2, 0); g.lineTo(w / 2, h); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+    g.globalAlpha = 1;
     g.fillStyle = css.getPropertyValue("--muted"); g.font = "11px sans-serif";
 
     // X = start and finish point, drawn centred exactly on (0, 0)
     g.strokeStyle = css.getPropertyValue("--text"); g.lineWidth = 2.5; g.beginPath();
     g.moveTo(w / 2 - 7, h / 2 - 7); g.lineTo(w / 2 + 7, h / 2 + 7);
     g.moveTo(w / 2 + 7, h / 2 - 7); g.lineTo(w / 2 - 7, h / 2 + 7); g.stroke();
-    g.fillText(`grid: ±${spanText(span)} ${mapSpan ? "(zoom)" : "(auto)"}`, 6, h - 6);
+    g.fillText(`1 square = ${spanText(step)} ${mapSpan ? "(zoom)" : "(auto)"}`, 6, h - 6);
 
     // planned route: X -> points -> X (dashed), points numbered (filled = stop)
     if (wps.length) {
