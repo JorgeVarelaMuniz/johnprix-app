@@ -504,6 +504,12 @@
 
   <!-- path map: blue line = real path, dashed = planned route, X = start -->
   <div style="margin-top:10px"><canvas id="path"></canvas></div>
+  <!-- v21c: map zoom. Auto = everything fits (at least ±10 cm); + / − = fixed scale -->
+  <div class="row" style="margin-top:8px">
+    <button id="mapIn" class="small grow">Zoom in (+)</button>
+    <button id="mapOut" class="small grow">Zoom out (−)</button>
+    <button id="mapFit" class="small grow">Auto</button>
+  </div>
 
   <div class="row" style="margin-top:10px">
     <button id="zero" class="small grow">Set origin</button>     <!-- this spot = origin of the coordinates (the X): x = 0, y = 0, heading = 0 -->
@@ -630,7 +636,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21b (2026-12-01)";
+  const APP_VERSION = "v21c (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1215,8 +1221,27 @@
   // =====================================================================
   // PATH MAP (canvas)
   // Up on the screen = forward (+x), left on the screen = +y.
-  // The scale grows automatically so everything fits (minimum ±500 mm).
+  // Auto scale (default): grows so everything fits, minimum ±10 cm.
+  // v21c: Zoom in / Zoom out fix the scale (±5 cm ... ±20 m); "Auto" goes back to the auto scale.
   // =====================================================================
+  const MAP_LEVELS = [50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000];   // half-width of the map in mm
+  let mapSpan = 0;                                                       // 0 = auto
+  function autoSpan() {
+    let span = 100;
+    for (const p of trail.concat(wps)) span = Math.max(span, Math.abs(p.x) * 1.15, Math.abs(p.y) * 1.15);
+    return span;
+  }
+  const spanText = mm => mm >= 1000 ? `${+(mm / 1000).toFixed(1)} m` : `${Math.round(mm / 10)} cm`;
+  $("mapIn").onclick = () => {
+    const cur = mapSpan || autoSpan(), smaller = MAP_LEVELS.filter(v => v < cur - 1);
+    mapSpan = smaller.length ? smaller[smaller.length - 1] : MAP_LEVELS[0]; drawPath();
+  };
+  $("mapOut").onclick = () => {
+    const cur = mapSpan || autoSpan(), bigger = MAP_LEVELS.filter(v => v > cur + 1);
+    mapSpan = bigger.length ? bigger[0] : MAP_LEVELS[MAP_LEVELS.length - 1]; drawPath();
+  };
+  $("mapFit").onclick = () => { mapSpan = 0; drawPath(); };
+
   function drawPath() {
     const c = $("path"), dpr = window.devicePixelRatio || 1;
     const w = c.clientWidth, h = c.clientHeight;
@@ -1226,8 +1251,7 @@
     g.clearRect(0, 0, w, h);
 
     // scale: px per mm
-    let span = 500;
-    for (const p of trail.concat(wps)) span = Math.max(span, Math.abs(p.x) * 1.15, Math.abs(p.y) * 1.15);
+    const span = mapSpan || autoSpan();
     const s = Math.min(w, h) / 2 / span;
     const X = p => w / 2 - p.y * s, Y = p => h / 2 - p.x * s;   // car (x, y) in mm -> screen pixels
 
@@ -1240,7 +1264,7 @@
     g.strokeStyle = css.getPropertyValue("--text"); g.lineWidth = 2.5; g.beginPath();
     g.moveTo(w / 2 - 7, h / 2 - 7); g.lineTo(w / 2 + 7, h / 2 + 7);
     g.moveTo(w / 2 + 7, h / 2 - 7); g.lineTo(w / 2 - 7, h / 2 + 7); g.stroke();
-    g.fillText(`grid: ±${Math.round(span)} mm`, 6, h - 6);
+    g.fillText(`grid: ±${spanText(span)} ${mapSpan ? "(zoom)" : "(auto)"}`, 6, h - 6);
 
     // planned route: X -> points -> X (dashed), points numbered (filled = stop)
     if (wps.length) {
