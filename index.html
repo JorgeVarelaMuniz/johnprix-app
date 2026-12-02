@@ -345,6 +345,7 @@
     height: 170px;
   }
   canvas.plot.u { height: 120px; margin-top: 6px; }
+  canvas.plot.e { height: 110px; margin-top: 6px; }   /* v21g: error e = r - y */
   .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
   .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
 
@@ -617,8 +618,10 @@
   <div class="legend">
     <span><i style="background:var(--accent)"></i>r reference</span>
     <span><i style="background:var(--ok)"></i>y measured</span>
+    <span><i style="background:var(--stop)"></i>e = r − y error</span>
     <span><i style="background:var(--warn)"></i>u control signal</span>
   </div>
+  <canvas id="rgErr" class="plot e"></canvas>
   <canvas id="rgBot" class="plot u"></canvas>
   <div id="rgInfo" class="note" style="margin-top:6px">Choose a loop to see it live (20 points per second). The plots show the last 5, 10 or 20 s; "now" is on the right.</div>
   <div id="rgHelp" class="note" style="margin-top:4px"></div>
@@ -659,7 +662,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21f (2026-12-01)";
+  const APP_VERSION = "v21g (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1191,12 +1194,12 @@
   // Lost lines are counted from the car's clock (one line every 50 ms).
   // =====================================================================
   const RG = {
-    1: { name: "left wheel",  unit: "mm/s", top: "Left wheel speed (mm/s)",  bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1,
-         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow." },
-    2: { name: "right wheel", unit: "mm/s", top: "Right wheel speed (mm/s)", bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1,
-         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow." },
-    3: { name: "heading",     unit: "deg",  top: "Heading (deg)",            bot: "u = turn rate command (°/s)", uUnit: "°/s", k: 0.1, ku: 0.1,
-         help: "y = heading from the gyro. Driving straight, r = heading of the route segment and u = correction of the heading controller. Turning in place, r = target angle of the turn and u = turn rate it asks for (car firmware of Dec 1, 17:30 or later)." },
+    1: { name: "left wheel",  unit: "mm/s", top: "Left wheel speed (mm/s)",  bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1, eMin: 5,
+         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow and the red error e = r − y back to 0 quickly." },
+    2: { name: "right wheel", unit: "mm/s", top: "Right wheel speed (mm/s)", bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1, eMin: 5,
+         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow and the red error e = r − y back to 0 quickly." },
+    3: { name: "heading",     unit: "deg",  top: "Heading (deg)",            bot: "u = turn rate command (°/s)", uUnit: "°/s", k: 0.1, ku: 0.1, eMin: 1,
+         help: "y = heading from the gyro. Driving straight, r = heading of the route segment and u = correction of the heading controller. Turning in place, r = target angle of the turn and u = turn rate it asks for. The red error e = r − y has its own scale, so small corrections (1°) are visible even next to 90° turns. When no controller is working (car stopped, LiDAR measuring) u = 0 and r keeps its last value." },
   };
   let rgMode = 0, rgData = [], rgRows = [], rgPaused = false, rgLastT = 0, rgGot = 0, rgLost = 0, rgDrawSoon = false;
 
@@ -1222,6 +1225,7 @@
     }
     rgLastT = t; rgGot++;
     const s = { t: t / 1000, r: +p[2] * c.k, y: +p[3] * c.k, u: +p[4] * c.ku };
+    s.e = s.r - s.y;                                                       // v21g: error the controller sees
     rgData.push(s);
     while (rgData.length && s.t - rgData[0].t > 25) rgData.shift();       // keep 25 s for the plot
     rgRows.push([t, c.name, s.r, s.y, s.u].join(","));
@@ -1230,7 +1234,7 @@
   }
 
   // draws one panel: series = [{key, color}], returns nothing
-  function rgPanel(id, series, unit, t1, win) {
+  function rgPanel(id, series, unit, t1, win, zero) {
     const cv = $(id), dpr = window.devicePixelRatio || 1;
     const w = cv.clientWidth, h = cv.clientHeight;
     cv.width = w * dpr; cv.height = h * dpr;
@@ -1244,10 +1248,21 @@
 
     let lo = Infinity, hi = -Infinity;
     for (const s of pts) for (const sr of series) { lo = Math.min(lo, s[sr.key]); hi = Math.max(hi, s[sr.key]); }
-    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
-    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    let clipped = false;
+    if (zero) {
+      // v21g error plot: symmetric around 0 and sized for the SMALL errors (80 % of the points), so a
+      // 1° correction is visible even with a 90° turn in the window; bigger errors are cut at the edge
+      const a = pts.map(s => Math.abs(s[series[0].key])).sort((x, y) => x - y);
+      const p80 = a[Math.floor(0.8 * (a.length - 1))];
+      const span = Math.max(zero, 1.5 * p80);
+      clipped = a[a.length - 1] > span;
+      lo = -span; hi = span;
+    } else {
+      if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+      const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    }
     const X = t => L + (t - (t1 - win)) / win * (w - L - R);
-    const Y = v => T + (hi - v) / (hi - lo) * (h - T - B);
+    const Y = v => T + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * (h - T - B);   // values outside are drawn at the edge
 
     // grid: 4 horizontal lines with values, vertical line every second
     g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 1; g.fillStyle = css.getPropertyValue("--muted");
@@ -1265,6 +1280,10 @@
     }
     g.textAlign = "left";
 
+    if (zero) {                                                            // v21g: zero line = no error
+      g.strokeStyle = css.getPropertyValue("--muted"); g.lineWidth = 1.5; g.beginPath();
+      g.moveTo(L, Y(0)); g.lineTo(w - R, Y(0)); g.stroke();
+    }
     for (const sr of series) {
       g.strokeStyle = css.getPropertyValue(sr.color); g.lineWidth = sr.width || 2; g.setLineDash(sr.dash || []);
       g.beginPath();
@@ -1295,6 +1314,7 @@
     g.fillStyle = css.getPropertyValue("--bg"); g.fillRect(L + 1, T + 1, g.measureText(unit).width + 6, 15);
     g.fillStyle = css.getPropertyValue("--text"); g.fillText(unit, L + 4, T + 12);
     g.font = "10px sans-serif";
+    if (clipped) { g.fillStyle = css.getPropertyValue("--muted"); g.fillText("bigger errors cut at the edge", L + 4, h - B - 4); }
   }
 
   function drawRg() {
@@ -1302,6 +1322,7 @@
     const win = +$("rgWin").value, c = RG[rgMode] || RG[1];
     const t1 = rgData.length ? rgData[rgData.length - 1].t : 0;
     rgPanel("rgTop", [{ key: "r", color: "--accent", dash: [6, 4] }, { key: "y", color: "--ok" }], c.top, t1, win);
+    rgPanel("rgErr", [{ key: "e", color: "--stop" }], `e = r − y  error (${c.unit})`, t1, win, c.eMin);
     rgPanel("rgBot", [{ key: "u", color: "--warn" }], c.bot, t1, win);
     $("rgHelp").textContent = rgMode ? c.help : "";
     if (rgMode && rgGot) {
