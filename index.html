@@ -21,6 +21,8 @@
     D v,w        drive: v in mm/s, w in deg/s (+w = turn left)
     Z            set position and heading to 0
     T1 / H1      telemetry on / heading hold on (sent on connect)
+                 v21m: if a route is running when the link comes back, M and H are NOT sent
+                 (M stops the car); a typed T0 / T1 is remembered for the next connection
     WC           clear route          WV v      route speed (mm/s)
     WA x,y,s     add point (mm, mm, stop seconds)
     WL           list route
@@ -665,7 +667,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21l (2026-12-01)";
+  const APP_VERSION = "v21m (2026-12-02)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -676,6 +678,7 @@
 
   // Route: points, last car position, route running?, countdown at a point
   let wps = [], lastPose = null, navRunning = false, waitUntil = 0, navText = "";
+  let routeCheck = false;   // v21m: reconnected during a route -> the next telemetry line says if the car is still on it
 
   // Route stopwatch: phone time only for the live display; the official times come from the car
   let timerT0 = 0, timerOn = false;
@@ -744,8 +747,17 @@
       lastRx = 0; gapSince = 0;
       keepAwake();
 
-      // start in manual mode with telemetry and heading hold on
-      send("M"); send(telOn ? "T1" : "T0"); send(hdgOn ? "H1" : "H0");
+      if (navRunning) {
+        // v21m. Why: when the link drops in automatic the car keeps its route by itself (main.c, "OK+LOST").
+        // On Dec 2 (5:37 p.m.) reconnecting sent "M" and that stopped the car in the middle of the route
+        // ("ALTO cambio de modo"). So during a route the app only asks for the telemetry again.
+        log("A route was running when the link dropped: M is not sent, so the car is not stopped. Press STOP to stop it. Send LL to see the messages you missed.", "okc");
+        routeCheck = telOn;
+        send(telOn ? "T1" : "T0");
+      } else {
+        // start in manual mode with heading hold on; telemetry as it was (on, unless you typed T0)
+        send("M"); send(telOn ? "T1" : "T0"); send(hdgOn ? "H1" : "H0");
+      }
       if (rgMode) send("R" + rgMode);              // v21: the car turns the plot off when the link drops
     } catch (e) {
       setStatus("Disconnected");
@@ -758,7 +770,9 @@
     gapSince = 0;
     chr = null; setStatus("Disconnected");
     $("connect").textContent = "Connect to the car";
-    log("Bluetooth link lost (the car stops by itself)", "err");
+    // v21m: the old text said "the car stops by itself"; that is only true in manual mode
+    log(navRunning ? "Bluetooth link lost. The car keeps its route by itself. You can reconnect: that does not stop it (STOP does)."
+                   : "Bluetooth link lost (in manual mode the car stops by itself)", "err");
   }
 
   // ---------------------------------------------------------------------
@@ -804,6 +818,9 @@
   // quiet = true -> do not write it in the Log (used for the joystick, 5 per second)
   function send(cmd, quiet) {
     if (!chr) { if (!quiet) log("Not connected: " + cmd, "err"); return; }
+    // v21m: remember a typed T0 / T1 / H0 / H1, so the next connection does not turn it back on
+    if (/^T[01]$/i.test(cmd)) telOn = cmd[1] === "1";
+    else if (/^H[01]$/i.test(cmd)) hdgOn = cmd[1] === "1";
     const data = enc.encode(cmd + "\n");
     writing = writing.then(() =>
       (chr.writeValueWithoutResponse ? chr.writeValueWithoutResponse(data) : chr.writeValue(data))
@@ -1117,6 +1134,16 @@
 
   // Backup: if the "FIN AUTO" message is lost, telemetry state 8 (done) also ends the route
   function navTel(m, st, idx) {
+    if (routeCheck) {                              // v21m: first telemetry line after reconnecting during a route
+      routeCheck = false;
+      if (navRunning && m !== "A") {
+        timerStop("ended while the link was down");
+        navEnd(st === 8 ? "Route finished — back at X" : "Route ended while the link was down", st === 8 ? "done" : "");
+        log("The route ended while the link was down. Send LL to see the car's last messages.", "okc");
+        return;
+      }
+      if (navRunning) log("The car is still on its route.", "okc");
+    }
     if (navRunning && m === "M" && st === 8) { timerStop(""); navEnd("Route finished — back at X", "done"); }
   }
 
