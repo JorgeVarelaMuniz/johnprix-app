@@ -565,7 +565,7 @@
 
   <!-- Option 2: type the point (text inputs so the iPhone keyboard has the minus sign) -->
   <div class="row" style="margin-top:8px">
-    <input id="wx" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="forward cm">
+    <input id="wx" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="fwd cm">
     <input id="wy" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="left cm">
     <select id="ws" class="inp" style="width:auto">
       <option value="10">stop 10 s</option>
@@ -661,7 +661,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21j (2026-12-01)";
+  const APP_VERSION = "v21k (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
