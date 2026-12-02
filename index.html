@@ -346,7 +346,7 @@
   }
   canvas.plot.u { height: 120px; margin-top: 6px; }
   canvas.plot.e { height: 110px; margin-top: 6px; }   /* v21g: error e = r - y */
-  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend { display: flex; gap: 4px 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 6px; }
   .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
 
   canvas {                                     /* path map */
@@ -392,6 +392,12 @@
   .rs span { display: block; font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
   .rs b { display: block; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.2; }
   .rs b.good { color: var(--ok); } .rs b.bad { color: #ff8a8a; }
+  .rs.wide { grid-column: 1 / -1; }
+  /* v21i: help under the plots, one line per signal */
+  #rgHelp { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+  #rgHelp:empty { display: none; }
+  #rgHelp div { display: grid; grid-template-columns: 44px 1fr; margin: 4px 0; line-height: 1.35; }
+  #rgHelp b { color: var(--text); }
 
   #navStatus {
     font-size: 17px;
@@ -515,12 +521,6 @@
 
   <!-- path map: blue line = real path, dashed = planned route, X = start -->
   <div style="margin-top:10px"><canvas id="path"></canvas></div>
-  <!-- v21c: map zoom. Auto = everything fits (at least ±10 cm); + / − = fixed scale -->
-  <div class="row" style="margin-top:8px">
-    <button id="mapIn" class="small grow">Zoom in (+)</button>
-    <button id="mapOut" class="small grow">Zoom out (−)</button>
-    <button id="mapFit" class="small grow">Auto</button>
-  </div>
 
   <div class="row" style="margin-top:10px">
     <button id="zero" class="small grow">Set origin</button>     <!-- this spot = origin of the coordinates (the X): x = 0, y = 0, heading = 0 -->
@@ -551,10 +551,9 @@
     <div id="navStats">
       <div class="rs"><span>Speed</span><b id="rsV">–</b></div>
       <div class="rs"><span>Step</span><b id="rsStep">–</b></div>
-      <div class="rs"><span>Photo of X</span><b id="rsPhoto">–</b></div>
+      <div class="rs"><span>Photo of X (angles)</span><b id="rsPhoto">–</b></div>
       <div class="rs"><span>LiDAR fixes</span><b id="rsFix">–</b></div>
-      <div class="rs"><span>Final error</span><b id="rsErr">–</b></div>
-      <div class="rs"><span>LiDAR points</span><b id="rsPts">–</b></div>
+      <div class="rs wide"><span>Final error at the X (LiDAR)</span><b id="rsErr">–</b></div>
     </div>
   </div>
   <p class="note" style="margin-top:8px">Place the car on the X and tap "Set origin". x = forward, y = left (cm).</p>
@@ -586,7 +585,7 @@
     <span class="grow">Route speed</span><b id="navVLbl">200 mm/s</b>
   </div>
   <input id="navV" type="range" min="100" max="300" step="10" value="200">
-  <p class="note" style="margin-top:4px">You can move it while the route runs: the car changes its speed when you let go (v21).</p>
+  <p class="note" style="margin-top:4px">You can move it while the route runs: the car changes its speed when you let go.</p>
 
   <div class="row" style="margin-top:10px">
     <button id="wclear" class="small">Clear points</button>
@@ -619,13 +618,13 @@
   <div class="legend">
     <span><i style="background:var(--accent)"></i>r reference</span>
     <span><i style="background:var(--ok)"></i>y measured</span>
-    <span><i style="background:var(--stop)"></i>e = r − y error</span>
-    <span><i style="background:var(--warn)"></i>u control signal</span>
+    <span><i style="background:var(--stop)"></i>e error</span>
+    <span><i style="background:var(--warn)"></i>u control</span>
   </div>
   <canvas id="rgErr" class="plot e"></canvas>
   <canvas id="rgBot" class="plot u"></canvas>
   <div id="rgInfo" class="note" style="margin-top:6px">Choose a loop to see it live (20 points per second). The plots show the last 5, 10 or 20 s; "now" is on the right.</div>
-  <div id="rgHelp" class="note" style="margin-top:4px"></div>
+  <div id="rgHelp" class="note"></div>
 
   <div class="row" style="margin-top:8px">
     <button id="rgPause" class="small grow">Pause</button>
@@ -663,7 +662,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21h (2026-12-01)";
+  const APP_VERSION = "v21i (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1142,7 +1141,7 @@
   function rsSet(id, txt, cls) { $(id).textContent = txt; $(id).className = cls || ""; }
   function rsReset() {
     rsOk = 0; rsBad = 0;
-    ["rsV", "rsStep", "rsPhoto", "rsFix", "rsErr", "rsPts"].forEach(id => rsSet(id, "–"));
+    ["rsV", "rsStep", "rsPhoto", "rsFix", "rsErr"].forEach(id => rsSet(id, "–"));
   }
   function showStatus(mode, st, v, w, r) {
     rsSet("rsV", `${v.toFixed(0)} mm/s`);
@@ -1153,22 +1152,22 @@
   function statusMsg(line) {
     let m;
     if ((m = line.match(/^LT 7: (\d+) angulos de (\d+)/))) {
-      rsSet("rsPhoto", `${m[1]}/${m[2]} angles`, +m[1] >= 150 ? "good" : "bad");
+      rsSet("rsPhoto", `${m[1]} / ${m[2]}`, +m[1] >= 150 ? "good" : "bad");
       stEvent(`LiDAR photo of the X: ${m[1]} of ${m[2]} angles`);
     }
     else if ((m = line.match(/^LFIX \d+ corregido: dx (-?\d+) dy (-?\d+) mm.*?(\d+) pts/))) {
-      rsOk++; rsSet("rsFix", `${rsOk} used · ${rsBad} not`); rsSet("rsPts", `${m[3]} pts`);
+      rsOk++; rsSet("rsFix", `${rsOk} used · ${rsBad} not`);
       stEvent(`LiDAR corrected the position: ${m[1]} mm forward/back, ${m[2]} mm to the side (${m[3]} points)`);
     }
     else if ((m = line.match(/^LFIX \d+ rechazado \(([^)]*)\).*?(\d+) pts/))) {
-      rsBad++; rsSet("rsFix", `${rsOk} used · ${rsBad} not`); rsSet("rsPts", `${m[2]} pts`);
+      rsBad++; rsSet("rsFix", `${rsOk} used · ${rsBad} not`);
       stEvent(`LiDAR correction not used (${m[1]}, ${m[2]} points)`, "rx");
     }
     else if ((m = line.match(/^AJUSTE.*a (\d+) mm de la X/))) stEvent(`Final adjustment: ${m[1]} mm from the X (LiDAR)`);
     else if ((m = line.match(/^AVANCE FINO llego.*falta (-?\d+) mm/))) stEvent(`Fine approach done: ${m[1]} mm left to the X`);
     else if ((m = line.match(/^LM 7: dx (-?\d+) dy (-?\d+) mm.*?(\d+) pts, (\d)\/3/))) {
       const d = Math.hypot(+m[1], +m[2]);
-      rsSet("rsErr", `${m[1]}, ${m[2]} mm`, d <= 10 ? "good" : "bad"); rsSet("rsPts", `${m[3]} pts · ${m[4]}/3`);
+      rsSet("rsErr", `${m[1]} mm fwd · ${m[2]} mm side · ${m[4]}/3`, d <= 10 ? "good" : "bad");
       stEvent(`Final error at the X (LiDAR): ${m[1]} mm forward/back, ${m[2]} mm to the side (${m[3]} points, ${m[4]}/3 directions measured)`);
     }
     else if ((m = line.match(/^OBST alto a (\d+) mm/))) stEvent(`Obstacle at ${m[1]} mm: the car stopped`, "err");
@@ -1185,13 +1184,25 @@
   //   heading: r, y in tenths of a degree, u = turn correction in tenths of deg/s
   // Lost lines are counted from the car's clock (one line every 50 ms).
   // =====================================================================
+  const WHEEL_HELP = [
+    ["r", "speed the PI is asked for (after the ramp)"],
+    ["y", "speed measured by the encoder"],
+    ["e", "error r − y (own scale, so small errors are visible)"],
+    ["u", "PWM the PI sends to the motor"],
+    ["Good", "green on top of yellow, red back to 0 quickly"]];
   const RG = {
     1: { name: "left wheel",  unit: "mm/s", top: "Left wheel speed (mm/s)",  bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1, eMin: 5,
-         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow and the red error e = r − y back to 0 quickly." },
+         help: WHEEL_HELP },
     2: { name: "right wheel", unit: "mm/s", top: "Right wheel speed (mm/s)", bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1, eMin: 5,
-         help: "r = speed the PI is asked for (after the ramp), y = speed measured by the encoder, u = PWM the PI sends. Good control: green on top of yellow and the red error e = r − y back to 0 quickly." },
+         help: WHEEL_HELP },
     3: { name: "heading",     unit: "deg",  top: "Heading (deg)",            bot: "u = turn rate command (°/s)", uUnit: "°/s", k: 0.1, ku: 0.1, eMin: 1,
-         help: "y = heading from the gyro. Driving straight, r = heading of the route segment and u = correction of the heading controller. Turning in place, r = target angle of the turn and u = turn rate it asks for. The red error e = r − y has its own scale, so small corrections (1°) are visible even next to 90° turns. When no controller is working (car stopped, LiDAR measuring) u = 0 and r keeps its last value." },
+         help: [
+           ["r", "target heading: the route segment when driving straight, the target angle when turning in place"],
+           ["y", "heading measured by the gyro"],
+           ["e", "error r − y (own scale: a 1° correction is visible next to a 90° turn)"],
+           ["u", "turn rate the controller asks for"],
+           ["Good", "green on top of yellow, red back to 0 quickly"],
+           ["Note", "car stopped (LiDAR measuring): no controller works, u = 0 and r keeps its last value"]] },
   };
   let rgMode = 0, rgData = [], rgRows = [], rgPaused = false, rgLastT = 0, rgGot = 0, rgLost = 0, rgDrawSoon = false;
 
@@ -1316,11 +1327,15 @@
     rgPanel("rgTop", [{ key: "r", color: "--accent", dash: [6, 4] }, { key: "y", color: "--ok" }], c.top, t1, win);
     rgPanel("rgErr", [{ key: "e", color: "--stop" }], `e = r − y  error (${c.unit})`, t1, win, c.eMin);
     rgPanel("rgBot", [{ key: "u", color: "--warn" }], c.bot, t1, win);
-    $("rgHelp").textContent = rgMode ? c.help : "";
+    const hp = $("rgHelp"); hp.innerHTML = "";                            // v21i: one short line per signal
+    if (rgMode) for (const [k, v] of c.help) {
+      const d = document.createElement("div"), b = document.createElement("b");
+      b.textContent = k; d.appendChild(b); d.appendChild(document.createTextNode(" " + v)); hp.appendChild(d);
+    }
     if (rgMode && rgGot) {
       const last = rgData[rgData.length - 1], lost = 100 * rgLost / (rgGot + rgLost);
       const e = last.r - last.y;
-      $("rgInfo").textContent = `${c.name}: r ${last.r.toFixed(1)}, y ${last.y.toFixed(1)} ${c.unit} (error ${e.toFixed(1)}), u ${last.u.toFixed(1)} ${c.uUnit} · ${rgGot} points, lost ${lost.toFixed(1)} %`;
+      $("rgInfo").textContent = `${rgGot} points received · ${lost.toFixed(1)} % lost`;   // v21i: the values are on the plots
     }
   }
 
@@ -1357,15 +1372,7 @@
     return span;
   }
   const spanText = mm => mm >= 1000 ? `${+(mm / 1000).toFixed(1)} m` : `${+(mm / 10).toFixed(1)} cm`;
-  $("mapIn").onclick = () => {
-    const cur = mapSpan || autoSpan(), smaller = MAP_LEVELS.filter(v => v < cur - 1);
-    mapSpan = smaller.length ? smaller[smaller.length - 1] : MAP_LEVELS[0]; drawPath();
-  };
-  $("mapOut").onclick = () => {
-    const cur = mapSpan || autoSpan(), bigger = MAP_LEVELS.filter(v => v > cur + 1);
-    mapSpan = bigger.length ? bigger[0] : MAP_LEVELS[MAP_LEVELS.length - 1]; drawPath();
-  };
-  $("mapFit").onclick = () => { mapSpan = 0; drawPath(); };
+  // v21i: zoom buttons removed, the map is always auto
 
   function drawPath() {
     const c = $("path"), dpr = window.devicePixelRatio || 1;
@@ -1405,7 +1412,7 @@
     g.strokeStyle = css.getPropertyValue("--text"); g.lineWidth = 2.5; g.beginPath();
     g.moveTo(w / 2 - 7, h / 2 - 7); g.lineTo(w / 2 + 7, h / 2 + 7);
     g.moveTo(w / 2 + 7, h / 2 - 7); g.lineTo(w / 2 - 7, h / 2 + 7); g.stroke();
-    g.fillText(`1 square = ${spanText(step)} ${mapSpan ? "(zoom)" : "(auto)"}`, 6, h - 6);
+    g.fillText(`1 square = ${spanText(step)}`, 6, h - 6);
 
     // planned route: X -> points -> X (dashed), points numbered (filled = stop)
     if (wps.length) {
