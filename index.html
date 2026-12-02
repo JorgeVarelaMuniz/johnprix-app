@@ -550,13 +550,12 @@
     <!-- v21h: key numbers of the route (reset when a route starts) -->
     <div id="navStats">
       <div class="rs"><span>Speed</span><b id="rsV">–</b></div>
-      <div class="rs"><span>Step</span><b id="rsStep">–</b></div>
+      <div class="rs"><span>Doing now</span><b id="rsStep">–</b></div>
       <div class="rs"><span>Photo of X (angles)</span><b id="rsPhoto">–</b></div>
-      <div class="rs"><span>LiDAR fixes</span><b id="rsFix">–</b></div>
+      <div class="rs"><span>LiDAR corrections</span><b id="rsFix">–</b></div>
       <div class="rs wide"><span>Final error at the X (LiDAR)</span><b id="rsErr">–</b></div>
     </div>
   </div>
-  <p class="note" style="margin-top:8px">Place the car on the X and tap "Set origin". x = forward, y = left (cm).</p>
 
   <!-- Option 1: drive the car to a spot with the joystick and save where it is -->
   <div class="row" style="margin-top:10px">
@@ -566,8 +565,8 @@
 
   <!-- Option 2: type the point (text inputs so the iPhone keyboard has the minus sign) -->
   <div class="row" style="margin-top:8px">
-    <input id="wx" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="x cm">
-    <input id="wy" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="y cm">
+    <input id="wx" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="forward cm">
+    <input id="wy" class="inp" type="text" autocomplete="off" autocorrect="off" placeholder="left cm">
     <select id="ws" class="inp" style="width:auto">
       <option value="10">stop 10 s</option>
       <option value="0">no stop</option>
@@ -577,7 +576,7 @@
 
   <!-- list of points -->
   <table style="margin-top:10px">
-    <thead><tr><th>#</th><th>x cm</th><th>y cm</th><th>stop</th><th></th></tr></thead>
+    <thead><tr><th>#</th><th>fwd cm</th><th>left cm</th><th>stop</th><th></th></tr></thead>
     <tbody id="wlist"></tbody>
   </table>
 
@@ -662,7 +661,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21i (2026-12-01)";
+  const APP_VERSION = "v21j (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1145,7 +1144,8 @@
   }
   function showStatus(mode, st, v, w, r) {
     rsSet("rsV", `${v.toFixed(0)} mm/s`);
-    rsSet("rsStep", mode === "A" ? (NAV_STEP[st] || "Auto") : "Manual", st === 9 ? "bad" : "");
+    const fin = mode !== "A" && $("navStatus").className === "done";      // route just finished
+    rsSet("rsStep", mode === "A" ? (NAV_STEP[st] || "Auto") : (fin ? "Finished" : "Manual"), st === 9 ? "bad" : "");
   }
   function stEvent(text, cls) { log(text, cls || "okc"); }   // important events, in plain English, to the Log
   // car messages (Spanish) -> route numbers + short English line in the Log
@@ -1188,8 +1188,7 @@
     ["r", "speed the PI is asked for (after the ramp)"],
     ["y", "speed measured by the encoder"],
     ["e", "error r − y (own scale, so small errors are visible)"],
-    ["u", "PWM the PI sends to the motor"],
-    ["Good", "green on top of yellow, red back to 0 quickly"]];
+    ["u", "PWM the PI sends to the motor"]];
   const RG = {
     1: { name: "left wheel",  unit: "mm/s", top: "Left wheel speed (mm/s)",  bot: "u = PWM to the motor (%)", uUnit: "%", k: 1, ku: 0.1, eMin: 5,
          help: WHEEL_HELP },
@@ -1201,7 +1200,6 @@
            ["y", "heading measured by the gyro"],
            ["e", "error r − y (own scale: a 1° correction is visible next to a 90° turn)"],
            ["u", "turn rate the controller asks for"],
-           ["Good", "green on top of yellow, red back to 0 quickly"],
            ["Note", "car stopped (LiDAR measuring): no controller works, u = 0 and r keeps its last value"]] },
   };
   let rgMode = 0, rgData = [], rgRows = [], rgPaused = false, rgLastT = 0, rgGot = 0, rgLost = 0, rgDrawSoon = false;
