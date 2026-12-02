@@ -641,6 +641,10 @@
     <input id="raw" class="grow" placeholder="Send a command (e.g. P)" style="font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
     <button id="send" class="small">Send</button>
   </div>
+  <div class="row" style="margin-top:8px">
+    <button id="logSave" class="small grow">Save log (.txt)</button>
+    <button id="logClear" class="small grow">Clear log</button>
+  </div>
 </section>
 
 
@@ -661,7 +665,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21k (2026-12-01)";
+  const APP_VERSION = "v21l (2026-12-01)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -684,10 +688,12 @@
   // =====================================================================
   // LOG: writes a line with the time in the Log box (max 200 lines)
   // =====================================================================
+  const logAll = [];                              // every line since "Clear log" (for "Save log"), max 5000
   function log(msg, cls = "") {
     const el = $("log"), line = document.createElement("div");
     line.className = cls;
     line.textContent = new Date().toLocaleTimeString() + "  " + msg;
+    logAll.push(line.textContent); if (logAll.length > 5000) logAll.shift();
     el.appendChild(line);
     while (el.childNodes.length > 200) el.removeChild(el.firstChild);
     el.scrollTop = el.scrollHeight;               // always show the newest line
@@ -1352,6 +1358,23 @@
     const ta = $("csvText"); ta.value = text; ta.style.display = "block"; ta.focus(); ta.select();
     log("Select all and copy the text in the Telemetry box", "rx");
   };
+
+  // Save the whole Log as a text file (same ways to share as the CSV), so no screenshots are needed
+  $("logSave").onclick = async () => {
+    if (!logAll.length) { log("The log is empty", "err"); return; }
+    const n = logAll.length, text = logAll.join("\n") + "\n";
+    const name = "johnprix_log_" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
+    try {
+      const file = new File([text], name, { type: "text/plain" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); log("Log shared (" + n + " lines)", "okc"); return; }
+      if (navigator.share) { await navigator.share({ title: name, text }); log("Log shared as text (" + n + " lines)", "okc"); return; }
+    } catch (e) { if (e && e.name === "AbortError") return; log("Share not available: " + errText(e), "rx"); }
+    try { await navigator.clipboard.writeText(text); log("Log copied (" + n + " lines): paste it in a message", "okc"); return; } catch (e) { /* show it */ }
+    const ta = $("csvText"); ta.value = text; ta.style.display = "block"; ta.focus(); ta.select();
+    log("Select all and copy the text in the Telemetry box", "rx");
+  };
+  // Empty the Log (box and saved lines) to start a new test with a clean file
+  $("logClear").onclick = () => { logAll.length = 0; $("log").textContent = ""; log("Log cleared"); };
 
   window.addEventListener("resize", drawRg);
 
