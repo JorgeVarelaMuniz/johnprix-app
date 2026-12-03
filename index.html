@@ -588,6 +588,15 @@
   <input id="navV" type="range" min="100" max="300" step="10" value="200">
   <p class="note" style="margin-top:4px">You can move it while the route runs: the car changes its speed when you let go.</p>
 
+  <!-- v21n: aim correction. The front wheels stick out ~3 mm more than the rear ones (wheelbase 91 mm), so a car
+       placed with both wheels of one side against a straight edge points ~1.9 deg away from it. The app turns every
+       point of the route by this angle before sending it (+ = to the left). The car itself is not changed. -->
+  <div class="row" style="margin-top:10px">
+    <span class="grow">Aim correction (deg, + = left)</span>
+    <input id="aim" class="inp" type="text" autocomplete="off" autocorrect="off" style="width:5.5em" placeholder="0.00">
+  </div>
+  <p class="note" style="margin-top:4px">Place the car with BOTH wheels of the same side touching a straight edge. The route is turned by this angle.</p>
+
   <div class="row" style="margin-top:10px">
     <button id="wclear" class="small">Clear points</button>
     <button id="navStart" class="ok grow">Start route from X</button>
@@ -667,7 +676,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21m (2026-12-02)";
+  const APP_VERSION = "v21n (2026-12-02)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1085,7 +1094,12 @@
 
     // M (manual, stop) -> Z (this is X) -> WC (clear) -> WV (speed) -> WA... (points) -> WL (list) -> A (go)
     // one command every 80 ms so the HM-10 (9600 baud) never gets two at once
-    const cmds = ["M", "Z", "WC", "WV" + $("navV").value].concat(wps.map(w => `WA${w.x},${w.y},${w.s}`), ["WL", "A"]);
+    // v21n: turn the points by the aim correction (deg, + = left): x' = x cos a - y sin a, y' = x sin a + y cos a
+    const aim = parseFloat(($("aim").value || "0").replace(",", ".")) || 0;
+    const ca = Math.cos(aim * Math.PI / 180), sa = Math.sin(aim * Math.PI / 180);
+    const pts = wps.map(w => ({ x: Math.round(w.x * ca - w.y * sa), y: Math.round(w.x * sa + w.y * ca), s: w.s }));
+    if (aim !== 0) log(`Aim correction ${aim.toFixed(2)} deg: the route is turned ${aim > 0 ? "left" : "right"}`, "okc");
+    const cmds = ["M", "Z", "WC", "WV" + $("navV").value].concat(pts.map(w => `WA${w.x},${w.y},${w.s}`), ["WL", "A"]);
     cmds.forEach(c => { send(c); writing = writing.then(() => new Promise(r => setTimeout(r, 80))); });
 
     navRunning = true; setNav("Starting…", "run"); drawPath(); rsReset();
@@ -1157,6 +1171,8 @@
   }, 250);
 
   renderRoute();
+  try { $("aim").value = localStorage.getItem("jp-aim") || ""; } catch (e) {}
+  $("aim").onchange = () => { try { localStorage.setItem("jp-aim", $("aim").value.trim()); } catch (e) {} };
 
 
 
