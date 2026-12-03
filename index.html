@@ -676,7 +676,7 @@
   let device = null, chr = null, rxBuf = "", writing = Promise.resolve(), pendingDrive = null;
 
   // Link watch (v20): screen wake lock, time the app went to the background, start of a gap without data
-  const APP_VERSION = "v21n (2026-12-02)";
+  const APP_VERSION = "v21o (2026-12-03)";
   let wakeLock = null, wakeTold = false, hiddenAt = 0, gapSince = 0;
 
   // Driving: mode "M" (manual) or "A" (automatic), joystick position (-1..1)
@@ -1038,17 +1038,48 @@
 
   function saveRoute() { try { localStorage.setItem("jp-route", JSON.stringify(wps)); } catch (e) {} }
 
-  // Redraws the table of points (with a ✕ button to delete each one)
+  // Number typed by the user: accepts "," as decimal and the iPhone's long minus signs
+  const numIn = v => parseFloat(String(v).replace(",", ".").replace(/[−–—]/g, "-"));
+
+  // Redraws the table of points. ✎ edits a point in place (v21o), ✕ deletes it.
+  let wEdit = -1;                                   // index of the point being edited (-1 = none)
   function renderRoute() {
     const tb = $("wlist"); tb.innerHTML = "";
     wps.forEach((w, i) => {
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${i + 1}</td><td>${(w.x / 10).toFixed(1)}</td><td>${(w.y / 10).toFixed(1)}</td>` +
-        `<td>${w.s ? w.s + " s" : "–"}</td><td><button data-i="${i}">✕</button></td>`;
+      if (i === wEdit) {
+        tr.innerHTML = `<td>${i + 1}</td>` +
+          `<td><input id="ex" inputmode="decimal" value="${(w.x / 10).toFixed(1)}" style="width:100%"></td>` +
+          `<td><input id="ey" inputmode="decimal" value="${(w.y / 10).toFixed(1)}" style="width:100%"></td>` +
+          `<td><select id="es"><option value="0"${w.s ? "" : " selected"}>–</option>` +
+          `<option value="10"${w.s ? " selected" : ""}>10 s</option></select></td>` +
+          `<td><button id="eok">✓</button> <button id="eno">↩</button></td>`;
+      } else {
+        tr.innerHTML = `<td>${i + 1}</td><td>${(w.x / 10).toFixed(1)}</td><td>${(w.y / 10).toFixed(1)}</td>` +
+          `<td>${w.s ? w.s + " s" : "–"}</td><td><button data-e="${i}">✎</button> <button data-i="${i}">✕</button></td>`;
+      }
       tb.appendChild(tr);
     });
     if (!wps.length) tb.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">No points yet</td></tr>`;
-    tb.querySelectorAll("button").forEach(b => b.onclick = () => { wps.splice(+b.dataset.i, 1); saveRoute(); renderRoute(); drawPath(); });
+    tb.querySelectorAll("button[data-i]").forEach(b => b.onclick = () => {
+      if (navRunning) { log("Stop the route before changing points", "err"); return; }
+      wEdit = -1; wps.splice(+b.dataset.i, 1); saveRoute(); renderRoute(); drawPath();
+    });
+    tb.querySelectorAll("button[data-e]").forEach(b => b.onclick = () => {
+      if (navRunning) { log("Stop the route before changing points", "err"); return; }
+      wEdit = +b.dataset.e; renderRoute();
+    });
+    if (wEdit >= 0 && wEdit < wps.length) {
+      $("eok").onclick = () => {
+        const x = numIn($("ex").value), y = numIn($("ey").value), st = +$("es").value;
+        if (isNaN(x) || isNaN(y)) { log("Type x and y in cm", "err"); return; }
+        const w = wps[wEdit], ox = w.x, oy = w.y;
+        w.x = Math.round(x * 10); w.y = Math.round(y * 10); w.s = st;   // cm -> mm
+        log(`Point ${wEdit + 1} edited: x ${ox} -> ${w.x} mm, y ${oy} -> ${w.y} mm, ${st ? "stop " + st + " s" : "no stop"}`, "okc");
+        wEdit = -1; saveRoute(); renderRoute(); drawPath();
+      };
+      $("eno").onclick = () => { wEdit = -1; renderRoute(); };
+    }
   }
 
   // Adds a point (max 16, the same limit as the STM32)
@@ -1068,13 +1099,12 @@
 
   // "Add": typed point in cm. Accepts "," as decimal and the iPhone's long minus signs.
   $("wadd").onclick = () => {
-    const num = v => parseFloat(String(v).replace(",", ".").replace(/[−–—]/g, "-"));
-    const x = num($("wx").value), y = num($("wy").value);
+    const x = numIn($("wx").value), y = numIn($("wy").value);
     if (isNaN(x) || isNaN(y)) { log("Type x and y in cm", "err"); return; }
     addPoint(x * 10, y * 10, +$("ws").value); $("wx").value = $("wy").value = "";   // cm -> mm
   };
 
-  $("wclear").onclick = () => { if (navRunning) return; wps = []; saveRoute(); renderRoute(); drawPath(); };
+  $("wclear").onclick = () => { if (navRunning) return; wEdit = -1; wps = []; saveRoute(); renderRoute(); drawPath(); };
   $("navV").oninput = () => { $("navVLbl").textContent = $("navV").value + " mm/s"; };
   // v21: while the route runs, a new speed is sent when you let go of the slider (one command, not one per pixel)
   $("navV").onchange = () => { if (navRunning && chr) send("WV" + $("navV").value); };
